@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Treble's going</title>
+<meta name="description" content="English change ringing you can watch, hear and join in. Church bells swap places by rule, never repeating an order, while their paths braid down the page.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='%2312397f'/><path d='M2 0v3l4 2v3M6 0v3L2 5v3' stroke='%23fff' fill='none'/><path d='M2 0v3l4 2v3' stroke='%23ff5a4d' fill='none'/></svg>">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root { color-scheme: dark; --blue: #12397f; --deep: #0c2a62; --red: #ff5a4d; --pale: #b9cdf3; }
+* { box-sizing: border-box; min-width: 0; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--blue); color: #fff; font: 400 17px/1.5 Overpass, 'Gill Sans', 'Trebuchet MS', sans-serif; display: grid; grid-template-columns: minmax(0, 1fr) 400px; }
+#tower { position: relative; overflow: hidden; touch-action: none; }
+#view { width: 100%; height: 100%; display: block; }
+#call { position: absolute; left: 0; right: 0; top: 40%; text-align: center; font-weight: 800; font-size: 44px; line-height: 1.1; pointer-events: none; text-shadow: 0 0 14px var(--blue), 0 0 14px var(--blue), 0 0 5px var(--blue); }
+aside { background: var(--deep); padding: 28px 28px 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+h1 { font-weight: 800; font-size: 42px; line-height: 1; margin: 0; }
+p { margin: 0; }
+#about { color: var(--pale); min-height: 4.5em; }
+fieldset { border: 0; margin: 0; padding: 0; }
+legend { padding: 0 0 6px; font-weight: 600; }
+select, button { font: inherit; color: #fff; background: #1c4796; border: 0; border-radius: 4px; min-height: 46px; padding: 2px 14px 0; cursor: pointer; }
+select { width: 100%; }
+button:hover, select:hover { background: #2656ad; }
+#ropes { display: flex; flex-wrap: wrap; gap: 6px; }
+#ropes button { min-width: 46px; padding: 2px 0 0; font-weight: 600; }
+#ropes button:first-child { padding: 2px 14px 0; font-weight: 400; }
+#ropes button[aria-pressed=true] { background: #fff; color: var(--deep); }
+#ropes button.mine[aria-pressed=true] { background: var(--red); color: #2c0603; }
+#go { background: #fff; color: var(--deep); font-weight: 800; font-size: 20px; min-height: 56px; }
+#go:hover { background: #dfe8fa; }
+input[type=range] { width: 100%; height: 28px; accent-color: #fff; display: block; }
+:focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
+#state { min-height: 6em; }
+@media (max-width: 860px) { body { display: block; height: auto; } #tower { height: 70vh; } }
+</style>
+</head>
+<body>
+<div id="tower"><canvas id="view" role="img" aria-label="Bell ropes above, and below them the path of each bell from row to row"></canvas><div id="call" aria-live="polite"></div></div>
+<aside>
+  <h1>Treble's going</h1>
+  <p>Big swinging bells are too slow for tunes, so English ringers change the order instead. A bell moves one place at a time, and no order is ever repeated.</p>
+  <fieldset><legend><label for="method">Ring</label></legend><select id="method"></select></fieldset>
+  <p id="about"></p>
+  <fieldset><legend>Your rope</legend><div id="ropes"></div></fieldset>
+  <button id="go">Look to!</button>
+  <label for="pace" style="font-weight:600">Pace <input id="pace" type="range" min="0" max="100" value="45"></label>
+  <p id="state"></p>
+</aside>
+<script src="methods.js"></script>
+<script src="bells.js"></script>
+<script>
+{
+  const { METHODS, ring, rounds } = Methods, $ = id => document.getElementById(id), view = $('view'), g = view.getContext('2d');
+  const OPEN = 4;                     // rows of plain rounds before the changes start
+  const INKS = ['#ffffff', '#ffd45c', '#7fd6c2', '#f7a8c4', '#9db9f5', '#ffa65c', '#b9e07a', '#d3b8f0'];
+  let method = METHODS[2], mine = 0, piece, rows, ac, out, sounds = [], on = false, t0 = 0, gap = .27, next = 0, blows = [], hits = [], timer = 0, idle = 0;
+
+  // ---- the piece: rounds, then the method, then rounds
+  function prepare() {
+    piece = ring(method); const r = rounds(method.bells);
+    rows = [...Array(OPEN).fill(r), ...piece.rows, r, r]; blows = []; hits = [];
+    $('about').textContent = method.about; say(''); report();
+  }
+  // Two rows, then one beat of breath: that is how English ringers space it.
+  const beat = (row, place) => row * method.bells + place + (row >> 1);
+  const timeOf = (row, place) => t0 + beat(row, place) * gap;
+  const pace = () => .42 - $('pace').value / 100 * .26;
+  const now = () => ac.currentTime;
+  const heard = () => ac ? now() - (ac.outputLatency || ac.baseLatency || 0) : 0;
+
+  function strike(b, at) {
+    const s = ac.createBufferSource(), v = ac.createGain(), p = ac.createStereoPanner(); s.buffer = sounds[b];
+    v.gain.value = .23; p.pan.value = ((b - 1) / (method.bells - 1) - .5) * .7; s.connect(v).connect(p).connect(out); s.start(at);
+  }
+  let tuned = 0;
+  function start() {
+    if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); out = ac.createGain(); const c = ac.createDynamicsCompressor(); c.threshold.value = -10; c.ratio.value = 6; out.connect(c).connect(ac.destination); }
+    ac.resume();
+    if (tuned !== method.bells) { sounds = []; for (let b = 1; b <= method.bells; b++) { const x = Bells.bell(Bells.pitch(b, method.bells), ac.sampleRate), q = ac.createBuffer(1, x.length, ac.sampleRate); q.copyToChannel(x, 0); sounds[b] = q; } tuned = method.bells; }
+    out.gain.cancelScheduledValues(0); out.gain.setValueAtTime(1, now());
+    blows = []; hits = []; next = 0; gap = pace(); t0 = now() + 2.2; on = true; $('go').textContent = 'Stand'; say('Look to!'); timer = setInterval(schedule, 40); schedule();
+  }
+  function stop(text) {
+    on = false; clearInterval(timer); $('go').textContent = 'Look to!'; if (text !== undefined) say(text);
+    if (next < rows.length * method.bells) { out.gain.setTargetAtTime(0, now(), .25); prepare(); say(''); }
+  }
+  // Decide each blow a moment ahead. Your bell is left for you.
+  function schedule() {
+    const n = method.bells;
+    while (next < rows.length * n) {
+      const row = Math.floor(next / n), place = next % n, at = timeOf(row, place); if (at > now() + .16) break;
+      const b = rows[row][place]; blows.push({ row, place, b, at }); if (b !== mine) strike(b, at); next++;
+    }
+    if (next >= rows.length * n && now() > timeOf(rows.length - 1, n - 1) + 1.2) { stop('Stand'); report(true); }
+  }
+  // You pull. Your bell sounds now; the question is which blow it was meant to be.
+  function pull() {
+    if (!on || !mine) return;
+    const t = now(), n = method.bells; let best = null;
+    const about = Math.max(0, Math.floor((t - t0) / gap / (n + .5)));
+    for (let r = Math.max(0, about - 2); r <= Math.min(rows.length - 1, about + 2); r++) {
+      const at = timeOf(r, rows[r].indexOf(mine)); if (hits[r] === undefined && Math.abs(t - at) < gap * n * .55 && (!best || Math.abs(t - at) < Math.abs(best.err))) best = { r, err: t - at };
+    }
+    if (!best) return;
+    hits[best.r] = best.err; strike(mine, t);
+  }
+
+  // ---- words
+  function say(s) { if ($('call').textContent !== s) $('call').textContent = s; }
+  function report(done) {
+    const n = method.bells, row = on || done ? Math.min(rows.length, Math.floor(next / n)) : 0, k = Math.max(0, Math.min(piece.rows.length, row - OPEN));
+    let s = k ? `${k} of ${piece.rows.length} changes rung. ${new Set(rows.slice(OPEN, OPEN + k).map(String)).size === k ? 'No order has come up twice.' : 'An order has repeated!'}` : `${piece.rows.length} changes, about ${length(piece.rows.length * (n + .5) * pace())}.`;
+    if (mine) {
+      const h = hits.filter(v => v !== undefined), due = on || done ? rows.slice(0, rows.length).filter((r, i) => timeOf(i, r.indexOf(mine)) + gap * n * .55 < now()).length : 0, struck = hits.slice(0, due).filter(v => v !== undefined).length;
+      if (!due) s += ` Press space or tap the ropes each time bell ${mine} is due. The red line is your path.`;
+      else { const mean = h.reduce((a, b) => a + b, 0) / (h.length || 1) * 1000, off = h.reduce((a, b) => a + Math.abs(b), 0) / (h.length || 1) * 1000;
+        s += ` You have struck ${struck} of ${due}.` + (h.length ? ` Typically ${Math.round(off)} ms out${Math.abs(mean) > 25 ? `, mostly ${mean > 0 ? 'late' : 'early'}` : ''}.` : ''); }
+    }
+    if ($('state').textContent !== s) $('state').textContent = s;
+  }
+  const length = s => s < 90 ? `${Math.round(s / 5) * 5} seconds` : `${Math.round(s / 60)} minutes`;
+
+  // ---- drawing
+  function draw() {
+    const dpr = Math.min(2, devicePixelRatio || 1), W = view.clientWidth, H = view.clientHeight;
+    if (view.width !== Math.round(W * dpr) || view.height !== Math.round(H * dpr)) { view.width = Math.round(W * dpr); view.height = Math.round(H * dpr); }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const n = method.bells, t = heard(), live = on || blows.length > 0, pos = live ? (t - t0) / gap : -1;
+    let row = 0, frac = 0;                                 // where the ringing has got to
+    if (pos > 0) { const pair = Math.floor(pos / (2 * n + 1)), rest = pos - pair * (2 * n + 1); row = pair * 2 + (rest >= n ? 1 : 0); frac = Math.min(1, (rest - (rest >= n ? n : 0)) / (rest >= n ? n + 1 : n)); if (row >= rows.length) { row = rows.length - 1; frac = 1; } }
+    const col = Math.min(140, (W - 60) / n), X = p => W / 2 + (p - (n - 1) / 2) * col, split = Math.round(H * .37), rh = Math.max(24, Math.min(34, H / 26)), line = split + (H - split) * .34;
+    const Y = r => line + (r - row - frac) * rh;
+
+    // the braid
+    g.save(); g.beginPath(); g.rect(0, split, W, H - split); g.clip();
+    const a = Math.max(0, Math.floor(row - (line - split) / rh) - 1), z = Math.min(rows.length - 1, Math.ceil(row + (H - line) / rh) + 1);
+    g.lineJoin = g.lineCap = 'round';
+    const trace = (b, w, c) => { g.beginPath(); for (let r = a; r <= z; r++) { const x = X(rows[r].indexOf(b)), y = Y(r); r === a ? g.moveTo(x, y) : g.lineTo(x, y); } g.lineWidth = w; g.strokeStyle = c; g.stroke(); };
+    const order = rounds(n).filter(b => b !== mine).reverse(); if (mine) order.push(mine);
+    for (const b of order) { const strong = b === mine || (!mine && b === 1); trace(b, strong ? 15 : 10, '#12397f'); trace(b, strong ? 8 : mine ? 3 : 4.5, b === mine ? '#ff5a4d' : INKS[b - 1] + (mine ? '99' : '')); }
+    // numbers on the rows being rung
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (let r = Math.max(a, row - 1); r <= Math.min(z, row + 1); r++) for (let p = 0; p < n; p++) {
+      const b = rows[r][p], at = timeOf(r, p), done = live && t >= at && (b !== mine || hits[r] !== undefined), fresh = done ? Math.max(0, 1 - (t - at) / .5) : 0;
+      g.beginPath(); g.arc(X(p), Y(r), 12 + fresh * 6, 0, 7); g.fillStyle = b === mine ? '#ff5a4d' : done ? '#ffffff' : '#0c2a62'; g.fill();
+      g.fillStyle = b === mine ? '#2c0603' : done ? '#0c2a62' : '#b9cdf3'; g.font = '800 15px Overpass, sans-serif'; g.fillText(b, X(p), Y(r) + 1);
+    }
+    if (mine) for (let r = a; r <= Math.min(z, row); r++) {      // how you did
+      const at = timeOf(r, rows[r].indexOf(mine)); if (!live || t < at + gap * n * .55 && hits[r] === undefined) continue;
+      const x = X(rows[r].indexOf(mine)); if (r >= row - 1) continue;
+      g.beginPath(); if (hits[r] === undefined) { g.lineWidth = 3; g.strokeStyle = '#fff'; g.moveTo(x - 5, Y(r) - 5); g.lineTo(x + 5, Y(r) + 5); g.moveTo(x + 5, Y(r) - 5); g.lineTo(x - 5, Y(r) + 5); g.stroke(); }
+      else { g.arc(x + Math.max(-1, Math.min(1, hits[r] / gap)) * 16, Y(r), 4, 0, 7); g.fillStyle = '#fff'; g.fill(); }
+    }
+    g.restore();
+
+    // the ropes, one per bell, in the order the ringers stand
+    g.save(); g.beginPath(); g.rect(0, 0, W, split); g.clip(); g.textAlign = 'center';
+    const hand = split * .52, sally = split * .30;
+    for (let b = 1; b <= n; b++) {
+      const x = X(b - 1), h = ropeHeight(b, t, live, row) * split * .62, y = hand - h, me = b === mine, w = Math.min(17, col * .22);
+      g.lineWidth = 3.5; g.strokeStyle = '#e8dcc2'; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, y); g.moveTo(x, y + sally);
+      const tail = split - 22; g.quadraticCurveTo(x + 3, (y + sally + tail) / 2, x, Math.max(y + sally + 4, tail)); g.stroke();
+      const bands = 9; g.save(); g.beginPath(); g.roundRect(x - w / 2, y, w, sally, w / 2); g.clip();
+      for (let i = -1; i <= bands; i++) { g.fillStyle = me ? ['#ff5a4d', '#ffffff'][(i + 2) % 2] : ['#d6303a', '#ffffff', '#5f8fe8'][(i + 3) % 3]; g.beginPath(); const s = sally / bands, q = y + i * s; g.moveTo(x - w, q + 5); g.lineTo(x + w, q - 5); g.lineTo(x + w, q + s - 5); g.lineTo(x - w, q + s + 5); g.fill(); }
+      g.restore();
+      g.fillStyle = me ? '#ff5a4d' : '#b9cdf3'; g.font = '800 17px Overpass, sans-serif'; g.fillText(b, x, split - 9);
+    }
+    g.restore();
+
+    if (on) {
+      const w = row - OPEN; let s = pos < 0 ? (pos * gap > -1.1 ? "Treble's going. She's gone." : 'Look to!') : '';
+      if (row === OPEN - 2 || row === OPEN - 1) s = `Go, ${method.id === 'extent' ? 'Plain Bob Minor' : method.name}`;
+      for (let k = Math.max(0, w - 1); k <= w + 1; k++) if (piece.calls[k]) s = piece.calls[k];
+      if (w === piece.rows.length - 1 || w === piece.rows.length) s = "That's all";
+      say(s); if (++idle % 12 === 0) report();
+    }
+    requestAnimationFrame(draw);
+  }
+  // The sally dips as you pull it, then flies up with the bell; next stroke it comes back down.
+  function ropeHeight(b, t, live, row) {
+    if (!live) return 0;
+    const ease = u => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u); let h = 0;
+    for (let r = Math.max(0, row - 2); r <= Math.min(rows.length - 1, row + 2); r++) {
+      const at = timeOf(r, rows[r].indexOf(b)) + (b === mine ? hits[r] || 0 : 0), u = (t - at) / (gap * method.bells) + .5;    // 0 to 1 through the stroke
+      if (u <= 0) break;
+      const dip = -.14 * Math.sin(Math.min(1, u / .45) * Math.PI);
+      h = r % 2 === 0 ? (u < .45 ? dip : ease((u - .4) / .5)) : 1 - ease(u / .55) + (u > .5 ? -.10 * Math.sin(Math.min(1, (u - .5) / .5) * Math.PI) : 0);
+    }
+    return h;
+  }
+
+  // ---- controls
+  function ropes() {
+    $('ropes').textContent = '';
+    for (let b = 0; b <= method.bells; b++) { const e = document.createElement('button'); e.textContent = b || 'Just listen'; if (b) { e.className = 'mine'; e.setAttribute('aria-label', 'Ring bell ' + b); } e.setAttribute('aria-pressed', b === mine);
+      e.onclick = () => { if (on) stop(); mine = b; hits = []; blows = []; ropes(); prepare(); }; $('ropes').append(e); }
+  }
+  for (const m of METHODS) { const o = document.createElement('option'); o.value = m.id; o.textContent = `${m.name} (${m.bells} bells)`; $('method').append(o); }
+  $('method').value = method.id;
+  $('method').onchange = e => { if (on) stop(); method = METHODS.find(m => m.id === e.target.value); mine = Math.min(mine, method.bells); ropes(); prepare(); };
+  $('go').onclick = () => { if (on) stop(''); else { prepare(); start(); $('go').blur(); } };
+  $('pace').oninput = () => {           // change speed without a lurch: keep the present beat where it is
+    const g2 = pace(); if (on) { const n = method.bells, b = beat(Math.floor(next / n), next % n), at = t0 + b * gap; t0 = at - b * g2; } gap = g2; report();
+  };
+  addEventListener('keydown', e => { if (e.code === 'Space' && on && mine) { e.preventDefault(); if (!e.repeat) pull(); } if (e.key === 'Escape' && on) stop(''); });
+  addEventListener('keyup', e => { if (e.code === 'Space' && on && mine) e.preventDefault(); });
+  $('tower').onpointerdown = pull;
+  window.tower = { pull, get next() { return on && mine ? rows.map((r, i) => timeOf(i, r.indexOf(mine))).find((t, i) => hits[i] === undefined && t > now() - .02) - now() : null; } };
+  ropes(); prepare(); requestAnimationFrame(draw);
+}
+</script>
+</body>
+</html>
