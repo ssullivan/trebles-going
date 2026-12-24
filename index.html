@@ -76,7 +76,9 @@ input[type=range] { width: 100%; height: 28px; accent-color: #fff; display: bloc
     v.gain.value = .23; p.pan.value = ((b - 1) / (method.bells - 1) - .5) * .7; s.connect(v).connect(p).connect(out); s.start(at);
   }
   let tuned = 0;
+  document.addEventListener('visibilitychange', () => { if (on && !document.hidden) ac.resume(); });      // a phone may stop the sound while the page is away
   function start() {
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';      // an iPhone on silent mutes the page otherwise
     if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); out = ac.createGain(); const c = ac.createDynamicsCompressor(); c.threshold.value = -10; c.ratio.value = 6; out.connect(c).connect(ac.destination); }
     ac.resume();
     if (tuned !== method.bells) { sounds = []; for (let b = 1; b <= method.bells; b++) { const x = Bells.bell(Bells.pitch(b, method.bells), ac.sampleRate), q = ac.createBuffer(1, x.length, ac.sampleRate); q.copyToChannel(x, 0); sounds[b] = q; } tuned = method.bells; }
